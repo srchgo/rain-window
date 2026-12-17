@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The window · Suruchi Gokhale</title>
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=Caudex:wght@400;700&family=Mulish:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; background: #f7f6f2; color: #1d1a2b; font-family: Mulish, system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+  canvas { width: min(100vw, calc((100vh - 150px) * 0.8)); height: auto; cursor: pointer; touch-action: manipulation; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; padding: 0 1rem .4rem; }
+  button { font: 600 .9rem Mulish, system-ui, sans-serif; color: #1d1a2b; background: transparent; border: 1.5px solid #1d1a2b; border-radius: 99px; padding: .45rem .95rem; cursor: pointer; }
+  button[aria-pressed="true"] { background: #1d1a2b; color: #f7f6f2; }
+  .hint { font-size: .8rem; opacity: .7; margin: .3rem 0 1rem; text-align: center; padding: 0 1rem; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1200" height="1500" role="img" aria-label="A drawing of a person looking out of a big window at the sea. The waves move and the view changes."></canvas>
+<div class="row" id="row"></div>
+<p class="hint">Tap the window to change the time of day. Tap the bulb for light.</p>
+
+<script>
+const SCENES = ['Morning', 'Sunset', 'Rain', 'Night'];
+
+const W = 1200, H = 1500;
+const cv = document.getElementById('c'), x = cv.getContext('2d');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.25 : 1;
+
+const img = {};
+['base.jpg', 'lines.png', 'leaves.png', 'bulb.png', 'person.png'].forEach(f => {
+  const i = new Image(); i.src = f; img[f.split('.')[0]] = i;
+});
+
+const win = new Path2D();
+[[246,174],[1042,171],[1069,1042],[262,1022],[158,1014],[172,875],[212,560]]
+  .forEach((p, i) => i ? win.lineTo(...p) : win.moveTo(...p));
+win.closePath();
+
+let rnd = 7;
+const r = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+const stars  = Array.from({ length: 70 }, () => ({ x: 250 + r() * 780, y: 190 + r() * 240, s: 1.5 + r() * 3, p: r() * 6.3 }));
+const sparks = Array.from({ length: 55 }, () => ({ x: 230 + r() * 800, y: 585 + r() * 330, l: 8 + r() * 22, p: r() * 6.3 }));
+const drops  = Array.from({ length: 160 }, () => ({ x: 120 + r() * 1100, y: r() * 950, v: 650 + r() * 400, l: 18 + r() * 26 }));
+const beads  = Array.from({ length: 26 }, () => ({ x: 260 + r() * 760, y: r() * 850, v: 12 + r() * 45, s: 4 + r() * 5 }));
+const clouds = [ { y: 250, s: 1.0, v: 9, o: 0 }, { y: 345, s: 0.7, v: 14, o: 430 }, { y: 215, s: 0.55, v: 6, o: 720 } ];
+
+let touched = false, scene = 0, lamp = false, lampW = 0, push = 0, last = 0;
+const w = [1, 0, 0, 0];
+
+function tint(rgb, a, box) {
+  x.save(); x.globalCompositeOperation = 'multiply'; x.globalAlpha = a; x.fillStyle = rgb;
+  box ? x.fillRect(0, 0, W, H) : x.fill(win);
+  x.restore();
+}
+
+function outside(t, dt) {
+  x.save(); x.clip(win);
+
+  // water: the painted sea is redrawn in thin strips that slide gently
+  for (let y = 430; y < 960; y += 3) {
+    const depth = Math.min(1, Math.max(0, (y - 505) / 130));
+    const amp = (1.2 + depth * 9) * calm * (1 + w[2] * 0.7);
+    const dx = Math.sin(t * 1.5 + y * 0.045) * amp + Math.sin(t * 0.8 - y * 0.017) * amp * 0.6;
+    const dy = Math.sin(t * 1.1 + y * 0.03) * depth * 2 * calm;
+    x.drawImage(img.base, 0, y, W, 4, dx, y + dy, W, 4);
+  }
+
+  // clouds
+  clouds.forEach(c => {
+    const cx = 120 + ((c.o + t * c.v * calm) % 1100);
+    [[0,0,70],[55,-14,52],[-58,6,48],[20,14,60]].forEach(([ox, oy, rad]) => {
+      const px = cx + ox * c.s, py = c.y + oy * c.s, R = rad * c.s;
+      const g = x.createRadialGradient(px, py, 0, px, py, R);
+      g.addColorStop(0, 'rgba(255,255,255,.75)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      x.fillStyle = g; x.fillRect(px - R, py - R, R * 2, R * 2);
+    });
+  });
+
+  // sunset
+  if (w[1] > .01) {
+    const g = x.createLinearGradient(0, 170, 0, 1040);
+    g.addColorStop(0, '#c7a7e0'); g.addColorStop(.3, '#ffb6b0'); g.addColorStop(.46, '#ffc083'); g.addColorStop(.7, '#f3b0c4'); g.addColorStop(1, '#d8c4ee');
+    tint(g, w[1] * .95);
+    const sun = x.createRadialGradient(470, 505, 0, 470, 505, 130);
+    sun.addColorStop(0, `rgba(255,224,150,${w[1]})`); sun.addColorStop(.38, `rgba(255,205,120,${w[1] * .85})`); sun.addColorStop(1, 'rgba(255,190,120,0)');
+    x.fillStyle = sun; x.fillRect(320, 355, 300, 150);
+  }
+
+  if (w[2] > .01) tint('#8c9db4', w[2]);
+
+  if (w[3] > .01) {
+    tint('#5966a8', w[3]);
+    x.save(); x.globalAlpha = w[3];
+    stars.forEach(s => {
+      x.fillStyle = `rgba(255,251,232,${.45 + .55 * Math.abs(Math.sin(t * .9 + s.p))})`;
+      x.beginPath(); x.arc(s.x, s.y, s.s, 0, 7); x.fill();
+    });
+    const m = x.createRadialGradient(385, 290, 30, 385, 290, 120);
+    m.addColorStop(0, 'rgba(255,248,220,.55)'); m.addColorStop(1, 'rgba(255,248,220,0)');
+    x.fillStyle = m; x.fillRect(260, 170, 250, 240);
+    x.fillStyle = '#fff6d8'; x.beginPath(); x.arc(385, 290, 40, 0, 7); x.fill();
+    x.lineCap = 'round'; x.strokeStyle = 'rgba(255,244,205,.7)'; x.lineWidth = 5;
+    for (let i = 0; i < 14; i++) {
+      const y = 590 + i * 25, half = 14 + i * 3 + Math.sin(t * 2 + i) * 9;
+      const ox = 385 + Math.sin(t * 1.3 + i * 2) * 12;
+      x.beginPath(); x.moveTo(ox - half, y); x.lineTo(ox + half, y); x.stroke();
+    }
+    x.restore();
+  }
+
+  // glints on the water
+  const bright = w[0] + w[1] * .8 + w[3] * .25;
+  x.lineCap = 'round'; x.lineWidth = 3.5;
+  sparks.forEach(s => {
+    const a = Math.max(0, Math.sin(t * 1.7 + s.p)) * bright;
+    x.strokeStyle = `rgba(255,255,255,${a * .9})`;
+    x.beginPath(); x.moveTo(s.x, s.y); x.lineTo(s.x + s.l, s.y); x.stroke();
+  });
+
+  // rain
+  if (w[2] > .01) {
+    x.lineWidth = 2.5; x.strokeStyle = `rgba(245,250,255,${w[2] * .85})`;
+    drops.forEach(d => {
+      d.y += d.v * dt; if (d.y > 1060) d.y = 140 - d.l;
+      const px = d.x - d.y * .18;
+      x.beginPath(); x.moveTo(px, d.y); x.lineTo(px - d.l * .18, d.y + d.l); x.stroke();
+    });
+    beads.forEach(b => {
+      b.y += b.v * dt * (.4 + Math.abs(Math.sin(t * .7 + b.x))); if (b.y > 850) b.y = 0;
+      const py = 180 + b.y;
+      x.fillStyle = `rgba(255,255,255,${w[2] * .75})`;
+      x.beginPath(); x.ellipse(b.x, py, b.s * .7, b.s, 0, 0, 7); x.fill();
+      x.strokeStyle = `rgba(255,255,255,${w[2] * .3})`;
+      x.beginPath(); x.moveTo(b.x, py - b.s); x.lineTo(b.x, py - b.s - b.v); x.stroke();
+    });
+  }
+  x.restore();
+}
+
+function swung(image, px, py, angle) {
+  x.save(); x.translate(px, py); x.rotate(angle); x.translate(-px, -py);
+  x.drawImage(image, 0, 0); x.restore();
+}
+
+function frame(ms) {
+  const t = ms / 1000, dt = Math.min(.05, t - last || .016); last = t;
+  w.forEach((v, i) => w[i] += ((i === scene ? 1 : 0) - v) * Math.min(1, dt * 3));
+  lampW += ((lamp ? 1 : 0) - lampW) * Math.min(1, dt * 6);
+  push *= Math.pow(.45, dt);
+
+  x.drawImage(img.base, 0, 0);
+  outside(t, dt);
+  x.drawImage(img.lines, 0, 0);
+
+  const wind = 1 + w[2] * 1.6;
+  swung(img.leaves, 185, 1085, (Math.sin(t * 1.4) * .035 + Math.sin(t * 2.9) * .012) * wind * calm);
+  x.drawImage(img.person, 0, 0);
+
+  let paper = [247, 246, 242];
+  [[w[1] * .7, [255, 225, 204]], [w[2], [211, 216, 226]], [w[3] * (1 - lampW * .35), [169, 166, 204]]]
+    .forEach(([k, c]) => paper = paper.map((v, i) => v * (1 - k + k * c[i] / 255)));
+  document.body.style.background = `rgb(${paper.map(Math.round).join(',')})`;
+
+  // the room dims with the weather
+  if (w[1] > .01) tint('#ffe1cc', w[1] * .7, true);
+  if (w[2] > .01) tint('#d3d8e2', w[2], true);
+  if (w[3] > .01) tint('#a9a6cc', w[3] * (1 - lampW * .35), true);
+
+  const a = (Math.sin(t * 1.3) * .022 + Math.sin(t * 6) * .07 * push) * calm;
+  const bx = 909 - Math.sin(a) * 317, by = 134 + Math.cos(a) * 317;
+  if (lampW > .01) {
+    x.save(); x.globalCompositeOperation = 'screen';
+    const g = x.createRadialGradient(bx, by, 0, bx, by, 520);
+    g.addColorStop(0, `rgba(255,205,105,${lampW * (.55 + w[3] * .35)})`);
+    g.addColorStop(.25, `rgba(255,190,100,${lampW * (.15 + w[3] * .25)})`);
+    g.addColorStop(1, 'rgba(255,180,90,0)');
+    x.fillStyle = g; x.fillRect(0, 0, W, H); x.restore();
+  }
+  swung(img.bulb, 909, 134, a);
+  if (lampW > .01) {
+    x.fillStyle = `rgba(255,214,90,${lampW * .95})`;
+    x.beginPath(); x.ellipse(bx, by + 2, 9, 13, a, 0, 7); x.fill();
+  }
+  if (!touched) { hint(t, bx, by + 4, 'tap the light', bx - 250, by + 75); hint(t, 420, 560, 'tap the window', 420, 660); }
+  requestAnimationFrame(frame);
+}
+
+/* a pulsing ring with a label, so people know they can tap */
+function hint(t, px, py, text, lx, ly) {
+  const beat = (t * .9 * (calm < 1 ? 0 : 1)) % 1;
+  x.save();
+  x.lineWidth = 6; x.strokeStyle = `rgba(229,72,63,${1 - beat})`;
+  x.beginPath(); x.arc(px, py, 26 + beat * 46, 0, 7); x.stroke();
+  x.fillStyle = '#e5483f'; x.beginPath(); x.arc(px, py, 13, 0, 7); x.fill();
+  x.font = '700 58px Caveat, cursive'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const w = x.measureText(text).width + 48;
+  x.fillStyle = '#fff'; x.strokeStyle = '#1d1a2b'; x.lineWidth = 4;
+  x.beginPath(); x.roundRect(lx - w / 2, ly - 40, w, 80, 40); x.fill(); x.stroke();
+  x.fillStyle = '#1d1a2b'; x.fillText(text, lx, ly + 3);
+  x.restore();
+}
+
+/* sound: every sound is made by the browser, no audio files. Off until you turn it on. */
+const LOOP = 20;
+
+function makeSound(kind, sr) {
+  const n = LOOP * sr, L = new Float32Array(n), R = new Float32Array(n), TAU = Math.PI * 2;
+  let seed = 11 + kind * 97;
+  const rand = (a = 0, b = 1) => a + (b - a) * ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const put = (i, v, pan) => { const k = ((i % n) + n) % n; L[k] += v * (1 - pan); R[k] += v * pan; };
+
+  /* steady noise (air, sea, rain), crossfaded so the loop has no seam */
+  function bed(low, high, amp, swell) {
+    const fade = sr, a = 1 - Math.exp(-TAU * low / sr), b = 1 - Math.exp(-TAU * high / sr);
+    [L, R].forEach(out => {
+      const raw = new Float32Array(n + fade); let l = 0, h = 0, rms = 0;
+      for (let i = 0; i < raw.length; i++) {
+        l += a * (rand(-1, 1) - l); h += b * (l - h); raw[i] = l - h; rms += raw[i] * raw[i];
+      }
+      const scale = amp / Math.sqrt(rms / raw.length);
+      for (let i = 0; i < n; i++) {
+        let v = raw[i];
+        if (i < fade) { const f = i / fade; v = v * Math.sqrt(f) + raw[n + i] * Math.sqrt(1 - f); }
+        out[i] += v * scale * (swell ? swell(i / sr) : 1);
+      }
+    });
+  }
+
+  /* one note that slides from f0 to f1 */
+  function note(at, dur, f0, f1, amp, pan, wobble = 0) {
+    const start = Math.floor(at * sr), len = Math.floor(dur * sr); let ph = 0;
+    for (let i = 0; i < len; i++) {
+      const p = i / len, f = f0 + (f1 - f0) * p + Math.sin(TAU * 38 * i / sr) * wobble;
+      ph += TAU * f / sr;
+      put(start + i, (Math.sin(ph) + .18 * Math.sin(2 * ph)) * Math.pow(Math.sin(Math.PI * p), 2) * amp, pan);
+    }
+  }
+
+  const waves = t => .25 + .75 * Math.pow(.5 - .5 * Math.cos(TAU * 3 * t / LOOP), 1.6);
+
+  if (kind === 0) {            /* morning: slow quiet waves and a very soft hum */
+    bed(520, 60, .05, waves);
+    [196, 293.7, 392].forEach((f, k) => {
+      const hz = Math.round(f * LOOP) / LOOP;
+      for (let i = 0; i < n; i++) {
+        const v = Math.sin(TAU * hz * i / sr) * .006 * (.6 + .4 * Math.sin(TAU * (k + 1) * i / n));
+        L[i] += v; R[i] += v;
+      }
+    });
+  }
+
+  if (kind === 1) {            /* sunset: birds chirping */
+    bed(900, 120, .006, waves);
+    const birds = [ { f: 2500, pan: .25, amp: .26 }, { f: 3600, pan: .75, amp: .18 }, { f: 4400, pan: .55, amp: .1 } ];
+    birds.forEach((b, k) => {
+      let at = rand(0, 1.5) + k * .4;
+      while (at < LOOP) {
+        const count = Math.floor(rand(2, 6)), base = b.f * rand(.92, 1.1), up = rand() > .5;
+        for (let c = 0; c < count; c++) {
+          const t = at + c * rand(.11, .17), dur = rand(.05, .11);
+          const f0 = base * (up ? .85 : 1.2), f1 = base * (up ? 1.2 : .85);
+          note(t, dur, f0, f1, b.amp, b.pan, k === 1 ? 220 : 0);
+          note(t + .09, dur, f0, f1, b.amp * .18, 1 - b.pan);   /* faint echo */
+        }
+        at += count * .15 + rand(1.3, 3.2);
+      }
+    });
+  }
+
+  if (kind === 2) {            /* rain: a soft wash plus single drops on the glass */
+    bed(5200, 500, .05);
+    bed(350, 40, .022);
+    for (let d = 0; d < LOOP * 90; d++) {
+      const big = rand() > .965, f = big ? rand(900, 2200) : rand(2200, 6500);
+      const amp = big ? rand(.08, .16) : rand(.008, .05), tau = (big ? rand(.008, .016) : rand(.001, .004)) * sr;
+      const start = Math.floor(rand(0, n)), pan = rand(.1, .9);
+      for (let i = 0; i < tau * 5; i++)
+        put(start + i, Math.sin(TAU * f * i / sr) * Math.exp(-i / tau) * amp, pan);
+    }
+  }
+
+  if (kind === 3) {            /* night: crickets, still air, a far owl */
+    bed(300, 40, .012);
+    [ { f: 4300, chirps: 34, amp: .07, pan: .2 }, { f: 4750, chirps: 27, amp: .045, pan: .8 }, { f: 3900, chirps: 19, amp: .025, pan: .55 } ]
+      .forEach(c => {
+        for (let q = 0; q < c.chirps; q++) {
+          const at = q * LOOP / c.chirps + rand(0, .03);
+          for (let pulse = 0; pulse < 3; pulse++) note(at + pulse * .034, .022, c.f, c.f, c.amp, c.pan);
+        }
+      });
+    [[7.0, .28], [7.45, .55], [15.6, .28], [16.05, .55]].forEach(([at, dur]) => note(at, dur, 400, 370, .05, .7));
+  }
+  return [L, R];
+}
+
+let audio = null, gains = null, soundOn = false;
+function startAudio() {
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  gains = SCENES.map((_, kind) => {
+    const [L, R] = makeSound(kind, audio.sampleRate);
+    const buf = audio.createBuffer(2, L.length, audio.sampleRate);
+    buf.getChannelData(0).set(L); buf.getChannelData(1).set(R);
+    const src = audio.createBufferSource(); src.buffer = buf; src.loop = true;
+    const g = audio.createGain(); g.gain.value = 0;
+    src.connect(g).connect(audio.destination); src.start(); return g;
+  });
+}
+function mix() {
+  if (!gains) return;
+  gains.forEach((g, i) => g.gain.setTargetAtTime(soundOn && i === scene ? 1.7 : 0, audio.currentTime, .4));
+}
+
+const row = document.getElementById('row');
+const buttons = SCENES.map((s, i) => {
+  const b = document.createElement('button'); b.textContent = s;
+  b.onclick = () => go(i); row.appendChild(b); return b;
+});
+const soundBtn = document.createElement('button');
+soundBtn.textContent = '🔊 Turn sound on';
+soundBtn.onclick = () => {
+  soundOn = !soundOn; if (!audio) startAudio(); audio.resume();
+  soundBtn.textContent = soundOn ? '🔇 Turn sound off' : '🔊 Turn sound on';
+  soundBtn.setAttribute('aria-pressed', soundOn); mix();
+};
+row.appendChild(soundBtn);
+
+function go(i) {
+  scene = i;
+  buttons.forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+  mix();
+}
+cv.addEventListener('pointerdown', e => {
+  touched = true;
+  const box = cv.getBoundingClientRect();
+  const px = (e.clientX - box.left) * W / box.width, py = (e.clientY - box.top) * H / box.height;
+  if (px > 860 && px < 975 && py > 130 && py < 510) { lamp = !lamp; push = 1; }
+  else if (x.isPointInPath(win, px, py)) go((scene + 1) % SCENES.length);
+});
+
+go(0);
+Promise.all(Object.values(img).map(i => i.decode())).then(() => requestAnimationFrame(frame));
+</script>
+</body>
+</html>
